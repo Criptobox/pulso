@@ -34,10 +34,10 @@ android {
       keyPassword = System.getenv("KEY_PASSWORD")
     }
     create("debugConfig") {
-      // El keystore no se versiona (.gitignore), así que un clon limpio o CI no lo tiene.
-      // En ese caso se usa el keystore de debug por defecto del SDK (~/.android/debug.keystore),
-      // que Android Studio/Gradle crean automáticamente. No cambia el comportamiento local.
-      storeFile = file("${rootDir}/debug.keystore").takeIf { it.exists() }
+      // debug.keystore no se versiona (.gitignore): en un clon limpio o en CI no existe.
+      // Se apunta igualmente al archivo esperado; si falta, el buildType debug cae al
+      // signing config de debug nativo de Gradle (ver más abajo).
+      storeFile = file("${rootDir}/debug.keystore")
       storePassword = "android"
       keyAlias = "androiddebugkey"
       keyPassword = "android"
@@ -56,7 +56,13 @@ android {
     debug {
       // Do not remove or modify this signingConfig assignment. It is necessary for Android apps in
       // AI Studio.
-      signingConfig = signingConfigs.getByName("debugConfig")
+      // Si el repo se clona sin debug.keystore (está en .gitignore), se usa el signing config
+      // de debug nativo de Gradle, que genera ~/.android/debug.keystore automáticamente.
+      signingConfig = if (file("${rootDir}/debug.keystore").exists()) {
+        signingConfigs.getByName("debugConfig")
+      } else {
+        signingConfigs.getByName("debug")
+      }
     }
   }
   compileOptions {
