@@ -1,0 +1,290 @@
+package com.example.ui.viewmodel
+
+import android.content.Context
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.viewModelScope
+import com.example.data.local.OrderRepository
+import com.example.data.local.RiskConfigDataSource
+import com.example.data.local.RiskSettingsStore
+import com.example.data.local.ScheduledOrderDataSource
+import com.example.data.local.ScheduledOrderEntity
+import com.example.data.remote.MarketDataRepository
+import com.example.domain.model.OrderStatus
+import com.example.domain.model.OrderType
+import com.example.domain.model.PositionSizingPlan
+import com.example.domain.model.RiskCalculator
+import com.example.domain.model.RiskConfig
+import com.example.domain.model.TradeDirection
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
+import java.util.Locale
+import kotlin.math.abs
+
+sealed interface OrderUiState {
+    data object Loading : OrderUiState
+    data class Ready(
+        val orders: List<ScheduledOrderEntity>,
+        val scheduledCount: Int,
+        val executedCount: Int,
+        val totalScheduledRiskPct: Double
+    ) : OrderUiState
+}
+
+sealed interface RiskValidationResult {
+    data class Valid(val plan: PositionSizingPlan) : RiskValidationResult
+    data class Invalid(val reasons: List<String>) : RiskValidationResult
+}
+
+class OrderViewModel(
+    private val orderRepository: ScheduledOrderDataSource,
+    riskConfigDataSource: RiskConfigDataSource,
+    private val quoteLookup: suspend (String) -> Result<Double> = { Result.failure(IllegalStateException("Sin fuente de cotización")) }
+) : ViewModel() {
+
+    val riskConfig: StateFlow<RiskConfig> = riskConfigDataSource.riskConfigFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), RiskConfig())
+
+    val orders: StateFlow<List<ScheduledOrderEntity>> = orderRepository.allOrders
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    val orderUiState: StateFlow<OrderUiState> = orderRepository.allOrders
+        .map { list ->
+            val scheduled = list.filter { it.statusName == OrderStatus.SCHEDULED.name }
+            val executed = list.count { it.statusName == OrderStatus.EXECUTED.name }
+            val activeRiskPct = scheduled.sumOf { it.capitalRiskPct }
+            OrderUiState.Ready(
+                orders = list,
+                scheduledCount = scheduled.size,
+                executedCount = executed,
+                totalScheduledRiskPct = activeRiskPct
+            )
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), OrderUiState.Loading)
+
+    private val _validationFeedback = MutableStateFlow<RiskValidationResult?>(null)
+    val validationFeedback: StateFlow<RiskValidationResult?> = _validationFeedback.asStateFlow()
+
+    private val _bannerMessage = MutableStateFlow<String?>(null)
+    val bannerMessage: StateFlow<String?> = _bannerMessage.asStateFlow()
+
+    fun clearBannerMessage() {
+        _bannerMessage.value = null
+    }
+
+    fun clearValidationFeedback() {
+        _validationFeedback.value = null
+    }
+
+    /**
+     * Validates that the order's 2% capital risk rule and Stop-Loss / Take-Profit sizing
+     * are mathematically accurate before persisting to the local Room database.
+     */
+    fun validateRiskParameters(
+        symbol: String,
+        plan: PositionSizingPlan,
+        config: RiskConfig = riskConfig.value,
+        scheduledAtMillis: Long = System.currentTimeMillis() + 60_000L
+    ): RiskValidationResult {
+        val reasons = mutableListOf<String>()
+        val cleanSymbol = symbol.trim().uppercase()
+
+        if (cleanSymbol.isBlank() || cleanSymbol.length > 10 || !cleanSymbol.all { it.isLetterOrDigit() || it == '.' || it == '-' }) {
+            reasons += "Símbolo de activo inválido."
+        }
+        if (!plan.entryPrice.isFinite() || plan.entryPrice <= 0.0) {
+            reasons += "El precio de entrada debe ser mayor a $0.00."
+        }
+        if (!config.accountCapital.isFinite() || config.accountCapital <= 0.0) {
+            reasons += "El capital de la cuenta debe ser positivo."
+        }
+        if (!config.capitalRiskPct.isFinite() || config.capitalRiskPct <= 0.0 || config.capitalRiskPct > MAX_CAPITAL_RISK_PCT + EPSILON) {
+            reasons += "El riesgo por operación (${config.capitalRiskPct}%) debe mantenerse dentro del límite del 2.0% del capital."
+        }
+        if (!config.stopLossPct.isFinite() || config.stopLossPct <= 0.0 || !config.takeProfitPct.isFinite() || config.takeProfitPct <= 0.0) {
+            reasons += "Los porcentajes de Stop-Loss y Take-Profit deben ser mayores a 0%."
+        }
+        if (!plan.shares.isFinite() || plan.shares <= 0.0) {
+            reasons += "La cantidad calculada de acciones debe ser mayor a 0."
+        }
+        if (!plan.positionNotional.isFinite() || plan.positionNotional > config.accountCapital + 0.01) {
+            reasons += "El nocional de la posición excede el capital disponible en cuenta."
+        }
+        if (scheduledAtMillis <= 0L) {
+            reasons += "La fecha de ejecución programada no es válida."
+        }
+
+        when (plan.direction) {
+            TradeDirection.LONG -> {
+                if (plan.stopLossPrice >= plan.entryPrice || plan.takeProfitPrice <= plan.entryPrice) {
+                    reasons += "En orden Largo (Alcista), el Stop-Loss debe ser menor y el Take-Profit mayor a la entrada."
+                }
+            }
+            TradeDirection.SHORT -> {
+                if (plan.stopLossPrice <= plan.entryPrice || plan.takeProfitPrice >= plan.entryPrice) {
+                    reasons += "En orden Corto (Bajista), el Stop-Loss debe ser mayor y el Take-Profit menor a la entrada."
+                }
+            }
+        }
+
+        if (reasons.isEmpty()) {
+            val expected = RiskCalculator.calculatePlan(plan.entryPrice, plan.direction, config)
+            if (abs(plan.stopLossPrice - expected.stopLossPrice) > PRICE_TOLERANCE) {
+                reasons += "El Stop-Loss calculado no coincide con el ${config.stopLossPct}% esperado."
+            }
+            if (abs(plan.takeProfitPrice - expected.takeProfitPrice) > PRICE_TOLERANCE) {
+                reasons += "El Take-Profit calculado no coincide con el ${config.takeProfitPct}% esperado."
+            }
+            if (abs(plan.shares - expected.shares) > SHARES_TOLERANCE) {
+                reasons += "El tamaño de posición (${plan.shares} acc.) no coincide con el cálculo de riesgo del 2%."
+            }
+            if (abs(plan.maxLossUsd - expected.maxLossUsd) > USD_TOLERANCE) {
+                reasons += "La pérdida máxima en USD no coincide con la regla de riesgo configurada."
+            }
+            val actualRiskPct = (plan.maxLossUsd / config.accountCapital) * 100.0
+            if (!actualRiskPct.isFinite() || actualRiskPct > MAX_CAPITAL_RISK_PCT + RISK_PCT_TOLERANCE) {
+                reasons += "El impacto real en cuenta (${String.format(Locale.US, "%.2f", actualRiskPct)}%) supera el máximo de 2.0%."
+            }
+        }
+
+        return if (reasons.isEmpty()) {
+            RiskValidationResult.Valid(plan)
+        } else {
+            RiskValidationResult.Invalid(reasons)
+        }
+    }
+
+    /**
+     * Validates the risk parameters (2% rule) and, only if valid, inserts the scheduled order
+     * into the local Room database list.
+     */
+    fun scheduleValidatedOrder(
+        symbol: String,
+        orderType: OrderType,
+        plan: PositionSizingPlan,
+        scheduledAtMillis: Long,
+        executionMode: String,
+        configOverride: RiskConfig? = null,
+        onComplete: (Boolean) -> Unit = {}
+    ) {
+        val activeConfig = configOverride ?: riskConfig.value
+        val validation = validateRiskParameters(
+            symbol = symbol,
+            plan = plan,
+            config = activeConfig,
+            scheduledAtMillis = scheduledAtMillis
+        )
+        _validationFeedback.value = validation
+
+        when (validation) {
+            is RiskValidationResult.Invalid -> {
+                _bannerMessage.value = validation.reasons.firstOrNull()
+                    ?: "Parámetros de riesgo inválidos. No se guardó la orden."
+                onComplete(false)
+            }
+            is RiskValidationResult.Valid -> {
+                val cleanSymbol = symbol.trim().uppercase()
+                viewModelScope.launch {
+                    orderRepository.scheduleOrder(
+                        symbol = cleanSymbol,
+                        orderType = orderType,
+                        plan = validation.plan,
+                        riskConfig = activeConfig,
+                        scheduledAtMillis = scheduledAtMillis,
+                        executionMode = executionMode
+                    )
+                    val envTag = when (executionMode) {
+                        "LIVE_API" -> "Bróker LIVE"
+                        "PAPER_API" -> "Paper API"
+                        else -> "Simulador Local"
+                    }
+                    _bannerMessage.value = "Orden validada (riesgo ≤ 2%) y programada ($envTag) para $cleanSymbol."
+                    onComplete(true)
+                }
+            }
+        }
+    }
+
+    fun executeOrderImmediately(order: ScheduledOrderEntity) {
+        viewModelScope.launch {
+            val result = orderRepository.executeImmediately(order)
+            _bannerMessage.value = result.fold(
+                onSuccess = { "Orden ${order.symbol} procesada correctamente." },
+                onFailure = { err -> "Fallo al ejecutar ${order.symbol}: ${err.localizedMessage}" }
+            )
+        }
+    }
+
+    fun cancelOrder(order: ScheduledOrderEntity) {
+        viewModelScope.launch {
+            orderRepository.cancelOrder(order)
+            _bannerMessage.value = "Orden ${order.symbol} cancelada."
+        }
+    }
+
+    fun deleteOrder(orderId: Long) {
+        viewModelScope.launch {
+            orderRepository.deleteOrder(orderId)
+        }
+    }
+
+    fun lookupSymbolPrice(symbol: String, onResult: (Double?) -> Unit) {
+        val clean = symbol.trim().uppercase()
+        if (clean.isBlank()) {
+            onResult(null)
+            return
+        }
+        viewModelScope.launch {
+            val res = quoteLookup(clean)
+            res.fold(
+                onSuccess = { price -> onResult(price) },
+                onFailure = { err ->
+                    _bannerMessage.value = "No se pudo cotizar $clean: ${err.localizedMessage ?: "error de red"}"
+                    onResult(null)
+                }
+            )
+        }
+    }
+
+    companion object {
+        const val MAX_CAPITAL_RISK_PCT = 2.0
+        private const val EPSILON = 1e-6
+        private const val PRICE_TOLERANCE = 0.02
+        private const val SHARES_TOLERANCE = 0.02
+        private const val USD_TOLERANCE = 0.50
+        private const val RISK_PCT_TOLERANCE = 0.05
+
+        fun provideFactory(context: Context): ViewModelProvider.Factory =
+            object : ViewModelProvider.Factory {
+                @Suppress("UNCHECKED_CAST")
+                override fun <T : ViewModel> create(modelClass: Class<T>): T {
+                    if (modelClass.isAssignableFrom(OrderViewModel::class.java)) {
+                        val appCtx = context.applicationContext
+                        val orderRepo = OrderRepository(appCtx)
+                        val riskStore = RiskSettingsStore(appCtx)
+                        val marketRepo = MarketDataRepository()
+                        return OrderViewModel(
+                            orderRepository = orderRepo,
+                            riskConfigDataSource = riskStore,
+                            quoteLookup = { sym ->
+                                marketRepo.fetchSymbolSnapshot(sym, sym).map { it.currentPrice }
+                            }
+                        ) as T
+                    }
+                    throw IllegalArgumentException("Unknown ViewModel class: ${modelClass.name}")
+                }
+            }
+
+        fun staticRiskSource(config: RiskConfig): RiskConfigDataSource =
+            object : RiskConfigDataSource {
+                override val riskConfigFlow: Flow<RiskConfig> = flowOf(config)
+            }
+    }
+}

@@ -1,0 +1,9 @@
+<resources>
+    <string name="app_name">Pulso Lab</string>
+    <string name="paper_mode_badge">MODO PAPER · SIMULACIÓN</string>
+    <string name="nav_scanner">Escáner</string>
+    <string name="nav_orders">Órdenes</string>
+    <string name="nav_api">API Vault</string>
+    <string name="nav_risk">Seguridad</string>
+    <string name="ai_placeholder_notice">Modo Muestra: El análisis IA generativo en vivo requiere habilitar Firebase AI Logic (sin exponer claves en el APK). Los indicadores técnicos mostrados son cálculos reales sobre cotizaciones de mercado.</string>
+</resources>

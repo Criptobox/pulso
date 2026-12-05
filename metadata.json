@@ -1,0 +1,6 @@
+{
+  "name": "Pulso Lab",
+  "description": "Laboratorio de paper trading, órdenes programadas por horario mediante API REST, gestión de riesgo 2% / 4% SL / 8% TP en largo y corto, indicadores técnicos y agente IA diario.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
