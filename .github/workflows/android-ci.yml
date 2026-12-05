@@ -77,10 +77,8 @@ jobs:
               tail -120 /tmp/build.log
               echo '```'
             } >> "$GITHUB_STEP_SUMMARY"
-            grep -m 8 -E "e: |error:|ERROR:|What went wrong|Execution failed" /tmp/build.log | while IFS= read -r l; do
-              l="${l//'%'/\%}"; l="${l//$'\r'/}"
-              echo "::error title=Gradle::${l:0:900}"
-            done
+            excerpt=$(grep -A 30 -m 1 -E "^\\* What went wrong:|Execution failed for task" /tmp/build.log | sed 's/\\r//g' | tr '%' ' ' | tail -c 30000)
+            printf '::error title=Gradle failure::%s\\n' "$excerpt"
           fi
           exit "$status"
 
