@@ -194,7 +194,7 @@ class OrderViewModelTest {
 
         override suspend fun executeImmediately(order: ScheduledOrderEntity): Result<Unit> {
             backingList.value = backingList.value.map {
-                if (it.id == order.id) it.copy(statusName = OrderStatus.EXECUTED.name) else it
+                if (it.id == order.id) it.copy(statusName = OrderStatus.CLOSED.name) else it
             }
             return Result.success(Unit)
         }

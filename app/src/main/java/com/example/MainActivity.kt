@@ -30,15 +30,21 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.tooling.preview.Preview
+import android.Manifest
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import com.example.data.local.ExecutionNotifier
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -61,6 +67,7 @@ import com.example.ui.theme.PulsoLabTheme
 import com.example.ui.theme.SlateText
 import com.example.ui.viewmodel.OrderViewModel
 import com.example.ui.viewmodel.PulsoViewModel
+import com.example.domain.model.PerformanceAnalytics
 
 private enum class PulsoTab(
     val route: String,
@@ -111,6 +118,25 @@ fun PulsoLabApp(
     val initialDirection by viewModel.initialOrderDirection.collectAsStateWithLifecycle()
     val bannerMessage by viewModel.bannerMessage.collectAsStateWithLifecycle()
     val orderBannerMessage by orderViewModel.bannerMessage.collectAsStateWithLifecycle()
+    val riskSettings by viewModel.riskSettings.collectAsStateWithLifecycle()
+    val marketSession by viewModel.marketSession.collectAsStateWithLifecycle()
+    val guardrails by orderViewModel.guardrails.collectAsStateWithLifecycle()
+    val journal by orderViewModel.journal.collectAsStateWithLifecycle()
+    val performance by orderViewModel.performance.collectAsStateWithLifecycle()
+    val equityPoints = remember(journal, riskConfig.accountCapital) {
+        PerformanceAnalytics.equityCurve(journal, riskConfig.accountCapital)
+    }
+
+    // Permiso de notificaciones (Android 13+) para avisar ejecuciones con la app cerrada.
+    val notificationPermission = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { }
+    LaunchedEffect(Unit) {
+        ExecutionNotifier.ensureChannel(context)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+    }
 
     val snackbarHostState = remember { SnackbarHostState() }
     LaunchedEffect(bannerMessage) {
@@ -231,7 +257,8 @@ fun PulsoLabApp(
                                 onRefresh = viewModel::refreshMarketScanner,
                                 onAddTicker = viewModel::addTicker,
                                 onRemoveTicker = viewModel::removeTicker,
-                                onOpenOrderTicket = viewModel::openOrderTicket
+                                onOpenOrderTicket = viewModel::openOrderTicket,
+                                marketSession = marketSession
                             )
                         }
                         composable(PulsoTab.ORDERS.route) {
@@ -256,6 +283,8 @@ fun PulsoLabApp(
                                 onExecuteNow = orderViewModel::executeOrderImmediately,
                                 onCancelOrder = orderViewModel::cancelOrder,
                                 onDeleteOrder = orderViewModel::deleteOrder,
+                                onClosePosition = orderViewModel::closePosition,
+                                onRefreshPositions = orderViewModel::refreshOpenPositions,
                                 validationFeedback = validationFeedback,
                                 onClearValidation = orderViewModel::clearValidationFeedback
                             )
@@ -273,7 +302,25 @@ fun PulsoLabApp(
                         composable(PulsoTab.RISK_ADVISOR.route) {
                             RiskAndSecurityScreen(
                                 riskConfig = riskConfig,
-                                onUpdateRiskConfig = viewModel::updateRiskConfig
+                                onUpdateRiskConfig = viewModel::updateRiskConfig,
+                                guardrails = guardrails,
+                                onUpdateGuardrails = { newGuardrails ->
+                                    viewModel.saveRiskSettings(
+                                        riskSettings.copy(guardrails = newGuardrails)
+                                    )
+                                },
+                                notifyOnExecution = riskSettings.notifyOnExecution,
+                                blockOutsideMarketHours = riskSettings.blockOutsideMarketHours,
+                                onUpdateAutomation = { notify, block ->
+                                    viewModel.saveRiskSettings(
+                                        riskSettings.copy(
+                                            notifyOnExecution = notify,
+                                            blockOutsideMarketHours = block
+                                        )
+                                    )
+                                },
+                                performance = performance,
+                                equityCurve = equityPoints
                             )
                         }
                     }
@@ -309,7 +356,7 @@ fun PulsoLabApp(
     }
 }
 
-@androidx.compose.ui.tooling.preview.Preview(showBackground = true, backgroundColor = 0xFF070C17)
+@Preview(showBackground = true, backgroundColor = 0xFF070C17)
 @Composable
 fun PulsoLabPreview() {
     val sampleSnaps = listOf(
@@ -402,6 +449,7 @@ fun PulsoLabPreview() {
                 onAddTicker = {},
                 onRemoveTicker = {},
                 onOpenOrderTicket = { _, _ -> },
+                marketSession = com.example.domain.model.MarketClock.sessionInfo(),
                 modifier = Modifier.padding(innerPadding)
             )
         }

@@ -16,9 +16,13 @@ enum class OrderType(val labelEs: String, val apiType: String) {
 enum class OrderStatus(val labelEs: String) {
     SCHEDULED("Programada"),
     EXECUTING("Ejecutando"),
-    EXECUTED("Ejecutada (Paper)"),
+    EXECUTED("Abierta (Paper)"),
+    CLOSED("Cerrada (Paper)"),
     FAILED("Error"),
-    CANCELLED("Cancelada")
+    CANCELLED("Cancelada");
+
+    /** Posición viva: el monitor de precio la vigila y puede cerrarla. */
+    val isOpenPosition: Boolean get() = this == EXECUTED
 }
 
 data class Candle(
@@ -147,5 +151,7 @@ data class AiOpportunityPick(
     val entryWindowNote: String,
     val thesis: String,
     val stopLossPrice: Double,
-    val takeProfitPrice: Double
+    val takeProfitPrice: Double,
+    /** Notas auditables: por qué el agente propone este pick (indicadores reales). */
+    val whyNotes: List<String> = emptyList()
 )

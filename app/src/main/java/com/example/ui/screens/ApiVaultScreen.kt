@@ -309,7 +309,11 @@ fun ApiVaultScreen(
 
                     Button(
                         onClick = {
-                            onSaveCredentials(baseUrl, apiKeyId, apiSecret, true, isLiveMode)
+                            // Capture the values before clearing the inputs: the ViewModel persists
+                            // them asynchronously, so emptying the fields first would save blanks.
+                            val keyToSave = apiKeyId
+                            val secretToSave = apiSecret
+                            onSaveCredentials(baseUrl, keyToSave, secretToSave, true, isLiveMode)
                             apiKeyId = ""
                             apiSecret = ""
                         },

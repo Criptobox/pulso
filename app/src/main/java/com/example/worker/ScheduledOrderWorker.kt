@@ -5,17 +5,21 @@ import android.util.Log
 import androidx.work.CoroutineWorker
 import androidx.work.WorkerParameters
 import com.example.data.local.AppDatabase
+import com.example.data.local.ExecutionNotifier
 import com.example.data.local.RiskSettingsStore
 import com.example.data.local.ScheduledOrderEntity
 import com.example.data.remote.MarketDataRepository
 import com.example.data.remote.PaperBrokerClient
 import com.example.data.security.SecureKeyVault
+import com.example.domain.model.ExecutionCostModel
+import com.example.domain.model.MarketClock
 import com.example.domain.model.OrderStatus
 import com.example.domain.model.OrderType
 import com.example.domain.model.RiskCalculator
 import com.example.domain.model.RiskConfig
 import com.example.domain.model.TradeDirection
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.firstOrNull
 import java.util.Locale
 
@@ -28,6 +32,17 @@ class ScheduledOrderWorker(
 
     companion object {
         const val KEY_ORDER_ID = "order_id"
+        private const val MAX_ATTEMPTS = 3
+
+        /** Errores transitorios (red, bróker 5xx) que merecen reintento. */
+        private fun isRetryable(error: Throwable): Boolean {
+            val message = error.localizedMessage.orEmpty()
+            return message.contains("HTTP 5", ignoreCase = true) ||
+                message.contains("timeout", ignoreCase = true) ||
+                message.contains("Unable to resolve host", ignoreCase = true) ||
+                message.contains("Failed to connect", ignoreCase = true) ||
+                error is java.io.IOException
+        }
     }
 
     override suspend fun doWork(): Result {
@@ -52,7 +67,8 @@ class ScheduledOrderWorker(
             onSuccess = { Result.success() },
             onFailure = { err ->
                 Log.e(TAG, "Scheduled execution failed for order $orderId", err)
-                Result.failure()
+                // Fallos de red/horario se reintentan; los de validación se marcan como fallidos.
+                if (runAttemptCount < MAX_ATTEMPTS && isRetryable(err)) Result.retry() else Result.failure()
             }
         )
     }
@@ -75,8 +91,31 @@ suspend fun executeOrderNow(
         val orderType = runCatching { OrderType.valueOf(order.orderTypeName) }
             .getOrDefault(OrderType.MARKET)
 
-        val livePrice = marketRepo.fetchSymbolSnapshot(order.symbol).getOrNull()?.currentPrice
-            ?: order.entryPriceEstimate
+        val settings = riskStore.settingsFlow.first()
+        val guardrails = settings.guardrails
+
+        // Si se pidió no operar fuera de horario, se falla explícitamente en lugar de
+        // ejecutar a precio de subasta o con el último cierre.
+        if (settings.blockOutsideMarketHours) {
+            val session = MarketClock.sessionInfo()
+            if (!session.isOpen) {
+                val msg = "${session.label}: la orden ${order.symbol} no se envió " +
+                    "(bloqueo de horario activo, abre en ${session.countdownLabel})."
+                dao.updateStatus(order.id, OrderStatus.FAILED.name, msg)
+                ExecutionNotifier.notifyBlocked(context, msg)
+                return kotlin.Result.failure(IllegalStateException(msg))
+            }
+        }
+
+        val marketPrice = marketRepo.fetchSymbolSnapshot(order.symbol).getOrNull()?.currentPrice
+        // Sin precio de mercado NO se opera a ciegas con la estimación: se falla con motivo.
+        if (marketPrice == null || marketPrice <= 0.0) {
+            val msg = "Sin cotización válida para ${order.symbol}. Orden no enviada (evita fills falsos)."
+            dao.updateStatus(order.id, OrderStatus.FAILED.name, msg)
+            ExecutionNotifier.notifyBlocked(context, msg)
+            return kotlin.Result.failure(IllegalStateException(msg))
+        }
+        val livePrice = marketPrice
 
         val currentRiskConfig = riskStore.riskConfigFlow.firstOrNull() ?: RiskConfig()
 
@@ -102,6 +141,7 @@ suspend fun executeOrderNow(
             }
             val apiResult = brokerClient.submitBracketPaperOrder(
                 credentials = credentials,
+                clientOrderId = "pulso-${order.id}",
                 symbol = order.symbol,
                 shares = order.shares,
                 direction = direction,
@@ -124,6 +164,7 @@ suspend fun executeOrderNow(
                         statusMessage = "Enviada a $envLabel (${dto.status ?: "accepted"}) @ $${String.format(Locale.US, "%.2f", fillPrice)}",
                         executedAtMillis = System.currentTimeMillis()
                     )
+                    ExecutionNotifier.notifyExecution(context, order.symbol, fillPrice, envLabel)
                     kotlin.Result.success(Unit)
                 },
                 onFailure = { ex ->
@@ -136,17 +177,22 @@ suspend fun executeOrderNow(
                 }
             )
         } else {
-            // Local Paper Sandbox Fill using real latest quote
+            // Local Paper Sandbox Fill: aplica slippage para que el P&L sea realista.
+            val fillPrice = ExecutionCostModel.applySlippage(livePrice, direction, guardrails.slippageBps)
             dao.updateExecutionResult(
                 orderId = order.id,
                 statusName = OrderStatus.EXECUTED.name,
-                executedPrice = livePrice,
+                executedPrice = fillPrice,
                 stopLossPrice = recalculated.stopLossPrice,
                 takeProfitPrice = recalculated.takeProfitPrice,
                 externalOrderId = "PAPER-SIM-${order.id}",
-                statusMessage = "Simulación Paper ejecutada @ $${String.format(Locale.US, "%.2f", livePrice)} (SL $${String.format(Locale.US, "%.2f", recalculated.stopLossPrice)} / TP $${String.format(Locale.US, "%.2f", recalculated.takeProfitPrice)})",
+                statusMessage = "Paper ejecutada @ $${String.format(Locale.US, "%.2f", fillPrice)} " +
+                    "(slippage ${String.format(Locale.US, "%.1f", guardrails.slippageBps)} bps · " +
+                    "SL $${String.format(Locale.US, "%.2f", recalculated.stopLossPrice)} / " +
+                    "TP $${String.format(Locale.US, "%.2f", recalculated.takeProfitPrice)})",
                 executedAtMillis = System.currentTimeMillis()
             )
+            ExecutionNotifier.notifyExecution(context, order.symbol, fillPrice, "Simulador local")
             kotlin.Result.success(Unit)
         }
     } catch (e: CancellationException) {

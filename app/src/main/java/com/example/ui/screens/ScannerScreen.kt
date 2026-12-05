@@ -70,6 +70,7 @@ import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.data.security.VaultSummary
 import com.example.domain.model.AiDailyBriefing
+import com.example.domain.model.MarketSessionInfo
 import com.example.domain.model.RiskCalculator
 import com.example.domain.model.RiskConfig
 import com.example.domain.model.TechnicalSnapshot
@@ -105,7 +106,8 @@ fun ScannerScreen(
     onAddTicker: (String) -> Unit,
     onRemoveTicker: (String) -> Unit,
     onOpenOrderTicket: (TechnicalSnapshot, TradeDirection) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    marketSession: MarketSessionInfo = MarketSessionInfo.closed()
 ) {
     var tickerInput by remember { mutableStateOf("") }
 
@@ -118,8 +120,38 @@ fun ScannerScreen(
             HeroMarketBanner(
                 riskConfig = riskConfig,
                 vaultSummary = vaultSummary,
+                marketSession = marketSession,
                 onRefresh = onRefresh
             )
+        }
+
+        val scannerSnapshot = scannerState as? ScannerUiState.Success
+        if (scannerSnapshot?.fromCache == true && scannerSnapshot.snapshots.isNotEmpty()) {
+            item {
+                Surface(
+                    color = AccentAmber.copy(alpha = 0.14f),
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(1.dp, AccentAmber.copy(alpha = 0.55f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("offline_cache_banner")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(Icons.Default.Info, contentDescription = null, tint = AccentAmber)
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            "Sin datos frescos: mostrando caché de hace " +
+                                "${(scannerSnapshot.cacheAgeMillis / 60000).coerceAtLeast(0)} min. " +
+                                "Pulsa actualizar cuando recuperes red.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = IceText
+                        )
+                    }
+                }
+            }
         }
 
         if (aiBriefing != null) {
@@ -314,6 +346,7 @@ fun ScannerScreen(
 private fun HeroMarketBanner(
     riskConfig: RiskConfig,
     vaultSummary: VaultSummary,
+    marketSession: MarketSessionInfo,
     onRefresh: () -> Unit
 ) {
     val isLive = vaultSummary.useExternalBrokerApi && vaultSummary.isLiveMode
@@ -394,6 +427,30 @@ private fun HeroMarketBanner(
                 style = MonoLabelSmall,
                 color = BullEmerald
             )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Surface(
+                    color = if (marketSession.isOpen) BullEmeraldDim else ObsidianSurfaceHigh,
+                    shape = RoundedCornerShape(50),
+                    border = BorderStroke(
+                        1.dp,
+                        if (marketSession.isOpen) BullEmerald.copy(alpha = 0.6f) else ObsidianOutline
+                    )
+                ) {
+                    Text(
+                        text = if (marketSession.isOpen) {
+                            "Cierre NY en ${marketSession.countdownLabel}"
+                        } else {
+                            "Abre en ${marketSession.countdownLabel} (09:30 ET)"
+                        },
+                        style = MonoLabelSmall,
+                        color = if (marketSession.isOpen) BullEmerald else SlateText,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                    )
+                }
+            }
         }
     }
 }
@@ -525,6 +582,27 @@ private fun DailyAiAgentCard(
                                     maxLines = 2,
                                     overflow = TextOverflow.Ellipsis
                                 )
+                                if (pick.whyNotes.isNotEmpty()) {
+                                    Surface(
+                                        color = ObsidianBg.copy(alpha = 0.55f),
+                                        shape = RoundedCornerShape(8.dp)
+                                    ) {
+                                        Column(modifier = Modifier.padding(8.dp)) {
+                                            Text(
+                                                "¿Por qué?",
+                                                style = MonoLabelSmall,
+                                                color = AccentCyan
+                                            )
+                                            pick.whyNotes.take(3).forEach { note ->
+                                                Text(
+                                                    "· $note",
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = SlateText
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
                             }
                         }
                     }

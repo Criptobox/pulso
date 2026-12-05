@@ -6,6 +6,7 @@ import com.example.domain.model.RiskCalculator
 import com.example.domain.model.RiskConfig
 import com.example.domain.model.TechnicalSnapshot
 import com.example.domain.model.TradeDirection
+import java.util.Locale
 
 interface AiRepository {
     suspend fun generateDailyBriefing(
@@ -52,15 +53,38 @@ class PlaceholderAiRepository : AiRepository {
                 entryWindowNote = window,
                 thesis = "[Muestra] " + snap.rationaleBullets.take(2).joinToString(" "),
                 stopLossPrice = plan.stopLossPrice,
-                takeProfitPrice = plan.takeProfitPrice
+                takeProfitPrice = plan.takeProfitPrice,
+                // Explicación trazable: cada pick se puede auditar contra los indicadores reales.
+                whyNotes = buildList {
+                    add(
+                        "RSI(14) " + fmt1(snap.rsi14) + " · EMA 9/21 " +
+                            (if (snap.ema9 >= snap.ema21) "alcista" else "bajista") +
+                            " · MACD " + fmtSigned(snap.macdHistogram)
+                    )
+                    add(
+                        "ATR(14) " + fmt1(snap.atrPct) + "% vs SL " + fmt1(riskConfig.stopLossPct) + "% " +
+                            (if (snap.slAtrSafe) "(compatible)" else "(ajustado: reduce tamaño)")
+                    )
+                    val riskPerShare = plan.maxLossUsd / plan.shares.coerceAtLeast(0.0001)
+                    add(
+                        "Volumen " + fmt1(snap.volumeRatio) + "x promedio · " +
+                            fmt1(plan.shares) + " acc. · riesgo " + fmtUsd(riskPerShare) + "/acción"
+                    )
+                }
             )
         }
 
         return AiDailyBriefing(
             isPlaceholder = true,
-            notice = "Análisis IA en Modo Muestra (Placeholder). Para generar tesis conversacionales en vivo con Gemini sin exponer claves en el código, se requiere habilitar Firebase AI Logic.",
+            notice = "Análisis IA en Modo Muestra (Placeholder). Cada pick incluye sus notas de por qué " +
+                "para que puedas auditarlo; para tesis conversacionales con Gemini se requiere " +
+                "habilitar Firebase AI Logic o un proxy propio.",
             marketRegimeSummary = regime,
             topOpportunities = picks
         )
     }
 }
+
+private fun fmt1(value: Double): String = String.format(Locale.US, "%.1f", value)
+private fun fmtSigned(value: Double): String = String.format(Locale.US, "%+.2f", value)
+private fun fmtUsd(value: Double): String = String.format(Locale.US, "$%.2f", value)

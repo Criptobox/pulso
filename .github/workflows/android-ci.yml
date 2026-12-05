@@ -1,0 +1,120 @@
+name: Android CI
+
+on:
+  push:
+    branches: [ main, 'arena/**' ]
+  pull_request:
+
+concurrency:
+  group: android-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Compile + unit tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      # Los runners de GitHub ya traen Android SDK en $ANDROID_HOME / $ANDROID_SDK_ROOT.
+      - name: Debug runner
+        run: |
+          echo "ANDROID_HOME=${ANDROID_HOME:-unset} ANDROID_SDK_ROOT=${ANDROID_SDK_ROOT:-unset}"
+          JAVA_HOME=$(dirname $(dirname $(readlink -f $(command -v java))))
+          echo "java: $(java -version 2>&1 | head -1) at $JAVA_HOME"
+          echo "JAVA_HOME=$JAVA_HOME" >> "$GITHUB_ENV"
+          echo "workspace=$(pwd)"; ls -la | head -20
+          ls "${ANDROID_SDK_ROOT:-$ANDROID_HOME}/platforms" 2>&1 || true
+
+      - name: Install required SDK platform
+        run: |
+          SDK="${ANDROID_SDK_ROOT:-$ANDROID_HOME}"
+          echo "ANDROID_HOME=$SDK" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK" >> "$GITHUB_ENV"
+          SDKM="$SDK/cmdline-tools/latest/bin/sdkmanager"
+          [ -x "$SDKM" ] || SDKM="$(command -v sdkmanager)"
+          echo "sdkmanager: $SDKM"
+          yes | "$SDKM" --licenses > /dev/null 2>&1 || true
+          # compileSdk 36.1 (minorApiLevel = 1); si el canal aún no lo publica, cae a 36.
+          "$SDKM" --install "platforms;android-36.1" "platform-tools" > /dev/null 2>&1 || \
+            "$SDKM" --install "platforms;android-36" "platform-tools" > /dev/null
+          "$SDKM" --list_installed | sed -n '1,40p'
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Cache Gradle + Kotlin
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-${{ runner.os }}-${{ hashFiles('**/*.gradle.kts', 'gradle/libs.versions.toml', 'gradle/wrapper/gradle-wrapper.properties') }}
+          restore-keys: gradle-${{ runner.os }}-
+
+      # Si falla, vuelca el log al job summary (legible por API) y a annotations.
+      - name: Assemble debug APK
+        run: |
+          set +e
+          ./gradlew :app:assembleDebug --stacktrace --no-daemon > /tmp/build.log 2>&1
+          status=$?
+          tail -c 20000 /tmp/build.log
+          if [ "$status" -ne 0 ]; then
+            {
+              echo "### build.log (tail)"
+              echo '```'
+              grep -nE "e: |error:|ERROR:|What went wrong|Caused by|Unresolved|Execution failed|FAILURE" /tmp/build.log | head -80
+              echo '```'
+              echo "### last 120 lines"
+              echo '```'
+              tail -120 /tmp/build.log
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+            excerpt=$(grep -A 30 -m 1 -E "^\\* What went wrong:|Execution failed for task" /tmp/build.log | sed 's/\\r//g' | tr '%' ' ' | tail -c 30000)
+            printf '::error title=GradleLogBase64::%s\n' "$(printf '%s' "$excerpt" | base64 -w0 | head -c 60000)"
+          fi
+          exit "$status"
+
+      - name: Unit tests
+        run: |
+          set +e
+          ./gradlew :app:testDebugUnitTest --stacktrace --no-daemon > /tmp/test.log 2>&1
+          status=$?
+          tail -c 15000 /tmp/test.log
+          if [ "$status" -ne 0 ]; then
+            excerpt=$(grep -E "^[A-Za-z0-9_.]+ > .* FAILED|tests completed|AssertionError|expected:|Exception|What went wrong" /tmp/test.log | head -40 | sed 's/\r//g' | tr '%' ' ' | tail -c 30000)
+            [ -n "$excerpt" ] || excerpt=$(tail -60 /tmp/test.log | sed 's/\r//g' | tr '%' ' ')
+            printf '::error title=TestsLogBase64::%s\n' "$(printf '%s' "$excerpt" | base64 -w0 | head -c 60000)"
+            # Detalle por test fallido
+            find app/build/test-results/testDebugUnitTest -name '*.xml' 2>/dev/null | while read -r f; do
+              grep -o '<failure[^>]*message="[^"]\{0,700\}"' "$f" | head -5 | sed 's/\r//g' | tr '%' ' '
+            done
+          fi
+          exit "$status"
+
+      - name: Lint
+        run: ./gradlew :app:lintDebug --stacktrace --no-daemon
+        continue-on-error: true
+
+      - name: Upload test report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: unit-test-report
+          path: app/build/reports/tests/testDebugUnitTest
+          if-no-files-found: ignore
+
+      - name: Upload debug APK
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pulso-debug-apk
+          path: app/build/outputs/apk/debug/*.apk
+          if-no-files-found: ignore

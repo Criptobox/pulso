@@ -1,6 +1,8 @@
 package com.example.data.remote
 
+import android.content.Context
 import android.util.Log
+import com.example.data.local.MarketCacheStore
 import com.example.domain.indicators.TechnicalIndicators
 import com.example.domain.model.Candle
 import com.example.domain.model.TechnicalSnapshot
@@ -21,7 +23,10 @@ import java.util.concurrent.TimeUnit
 
 private const val TAG = "MarketDataRepository"
 
-class MarketDataRepository {
+class MarketDataRepository(context: Context? = null) {
+
+    /** Si se provee contexto, el escáner funciona offline con la última caché local. */
+    private val cacheStore: MarketCacheStore? = context?.applicationContext?.let { MarketCacheStore(it) }
 
     private val moshi: Moshi = Moshi.Builder()
         .addLast(KotlinJsonAdapterFactory())
@@ -48,6 +53,26 @@ class MarketDataRepository {
         .addConverterFactory(MoshiConverterFactory.create(moshi))
         .build()
         .create(YahooFinanceService::class.java)
+
+    /** Reintenta rate-limits / errores transitorios de Yahoo con backoff exponencial. */
+    private suspend fun fetchWithRetry(
+        symbol: String,
+        fallbackName: String = symbol,
+        attempts: Int = 3
+    ): Result<TechnicalSnapshot> {
+        var lastError: Throwable? = null
+        var delayMs = 300L
+        repeat(attempts) { attempt ->
+            val result = fetchSymbolSnapshot(symbol, fallbackName)
+            if (result.isSuccess) return result
+            lastError = result.exceptionOrNull()
+            if (attempt < attempts - 1) {
+                kotlinx.coroutines.delay(delayMs)
+                delayMs *= 2
+            }
+        }
+        return Result.failure(lastError ?: IllegalStateException("Sin datos para $symbol"))
+    }
 
     companion object {
         val DEFAULT_UNIVERSE = listOf(
@@ -134,22 +159,36 @@ class MarketDataRepository {
     ): Result<List<TechnicalSnapshot>> = coroutineScope {
         try {
             val results = symbols.map { (sym, name) ->
-                async { fetchSymbolSnapshot(sym, name) }
+                async { fetchWithRetry(sym, name) }
             }.awaitAll()
 
             val successful = results.mapNotNull { it.getOrNull() }
                 .sortedByDescending { it.setupScore }
 
             if (successful.isEmpty()) {
-                val firstError = results.firstOrNull { it.isFailure }?.exceptionOrNull()
-                Result.failure(firstError ?: IllegalStateException("No se pudieron cargar cotizaciones reales."))
+                // Sin red o Yahoo bloqueado: devolvemos la última caché si existe.
+                val cached = cacheStore?.load().orEmpty()
+                if (cached.isNotEmpty()) {
+                    Log.w(TAG, "Escáner offline: usando ${cached.size} cotizaciones cacheadas")
+                    Result.success(cached)
+                } else {
+                    val firstError = results.firstOrNull { it.isFailure }?.exceptionOrNull()
+                    Result.failure(firstError ?: IllegalStateException("No se pudieron cargar cotizaciones reales."))
+                }
             } else {
+                runCatching { cacheStore?.save(successful) }
                 Result.success(successful)
             }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            Result.failure(e)
+            val cached = runCatching { cacheStore?.load().orEmpty() }.getOrDefault(emptyList())
+            if (cached.isNotEmpty()) Result.success(cached) else Result.failure(e)
         }
     }
+
+    /** Marca temporal de la última caché válida (para el indicador "desactualizado"). */
+    suspend fun cachedAtMillis(): Long? = runCatching { cacheStore?.lastCachedAt() }.getOrNull()
+
+    suspend fun isCacheStale(): Boolean = runCatching { cacheStore?.isStale() ?: true }.getOrDefault(true)
 }

@@ -10,6 +10,7 @@ plugins {
 
 android {
   namespace = "com.example"
+  // androidx.core 1.18.0 (minCompileSdk 36.1) requires the 36.1 platform, supported by AGP 9.x.
   compileSdk { version = release(36) { minorApiLevel = 1 } }
 
   defaultConfig {
@@ -33,6 +34,9 @@ android {
       keyPassword = System.getenv("KEY_PASSWORD")
     }
     create("debugConfig") {
+      // debug.keystore no se versiona (.gitignore): en un clon limpio o en CI no existe.
+      // Se apunta igualmente al archivo esperado; si falta, el buildType debug cae al
+      // signing config de debug nativo de Gradle (ver más abajo).
       storeFile = file("${rootDir}/debug.keystore")
       storePassword = "android"
       keyAlias = "androiddebugkey"
@@ -52,18 +56,36 @@ android {
     debug {
       // Do not remove or modify this signingConfig assignment. It is necessary for Android apps in
       // AI Studio.
-      signingConfig = signingConfigs.getByName("debugConfig")
+      // Si el repo se clona sin debug.keystore (está en .gitignore), se usa el signing config
+      // de debug nativo de Gradle, que genera ~/.android/debug.keystore automáticamente.
+      signingConfig = if (file("${rootDir}/debug.keystore").exists()) {
+        signingConfigs.getByName("debugConfig")
+      } else {
+        signingConfigs.getByName("debug")
+      }
     }
   }
   compileOptions {
-    sourceCompatibility = JavaVersion.VERSION_11
-    targetCompatibility = JavaVersion.VERSION_11
+    // Compose 1.10 / Material3 1.4 and the current androidx generation ship Java 17 bytecode;
+    // compiling with an older target makes Kotlin fail inlining their inline functions.
+    sourceCompatibility = JavaVersion.VERSION_17
+    targetCompatibility = JavaVersion.VERSION_17
+  }
+  kotlin {
+    jvmToolchain(17)
   }
   buildFeatures {
     compose = true
     buildConfig = true
   }
   testOptions { unitTests { isIncludeAndroidResources = true } }
+  packaging {
+    jniLibs {
+      // Sin NDK instalado (CI, clones limpios) AGP 9 falla al intentar "strippear" los .so
+      // de androidx con llvm-strip. Empacar los símbolos tal cual es válido y evita el fallo.
+      keepDebugSymbols += "**/*.so"
+    }
+  }
   dependenciesInfo {
     includeInApk = false
     includeInBundle = true
@@ -107,6 +129,8 @@ dependencies {
   implementation(libs.androidx.room.runtime)
   implementation(libs.androidx.work.runtime.ktx)
   // implementation(libs.coil.compose)
+  // Moshi's KotlinJsonAdapterFactory needs kotlin-reflect at runtime: ship it explicitly.
+  implementation(libs.moshi.kotlin.codegen)
   implementation(libs.converter.moshi)
   // implementation(libs.firebase.ai)
   // Uncomment to use Firestore:

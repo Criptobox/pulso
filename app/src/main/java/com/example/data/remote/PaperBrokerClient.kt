@@ -51,6 +51,8 @@ data class AlpacaBracketOrderRequest(
     val side: String,
     val type: String,
     @Json(name = "time_in_force") val timeInForce: String = "gtc",
+    // Idempotencia: si el Worker reintenta, el bróker rechaza el duplicado.
+    @Json(name = "client_order_id") val clientOrderId: String? = null,
     @Json(name = "order_class") val orderClass: String = "bracket",
     @Json(name = "limit_price") val limitPrice: String? = null,
     @Json(name = "take_profit") val takeProfit: AlpacaTakeProfitSpec,
@@ -118,6 +120,7 @@ class PaperBrokerClient {
 
     suspend fun submitBracketPaperOrder(
         credentials: PaperApiCredentials,
+        clientOrderId: String? = null,
         symbol: String,
         shares: Double,
         direction: TradeDirection,
@@ -131,6 +134,7 @@ class PaperBrokerClient {
             // Bracket orders on Alpaca Paper require integer qty
             val integerQty = shares.toInt().coerceAtLeast(1).toString()
             val payload = AlpacaBracketOrderRequest(
+                clientOrderId = clientOrderId,
                 symbol = symbol.uppercase(),
                 qty = integerQty,
                 side = direction.apiSide,
