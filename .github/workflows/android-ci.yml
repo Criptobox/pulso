@@ -83,7 +83,21 @@ jobs:
           exit "$status"
 
       - name: Unit tests
-        run: ./gradlew :app:testDebugUnitTest --stacktrace --no-daemon
+        run: |
+          set +e
+          ./gradlew :app:testDebugUnitTest --stacktrace --no-daemon > /tmp/test.log 2>&1
+          status=$?
+          tail -c 15000 /tmp/test.log
+          if [ "$status" -ne 0 ]; then
+            excerpt=$(grep -E "^[A-Za-z0-9_.]+ > .* FAILED|tests completed|AssertionError|expected:|Exception|What went wrong" /tmp/test.log | head -40 | sed 's/\r//g' | tr '%' ' ' | tail -c 30000)
+            [ -n "$excerpt" ] || excerpt=$(tail -60 /tmp/test.log | sed 's/\r//g' | tr '%' ' ')
+            printf '::error title=TestsLogBase64::%s\n' "$(printf '%s' "$excerpt" | base64 -w0 | head -c 60000)"
+            # Detalle por test fallido
+            find app/build/test-results/testDebugUnitTest -name '*.xml' 2>/dev/null | while read -r f; do
+              grep -o '<failure[^>]*message="[^"]\{0,700\}"' "$f" | head -5 | sed 's/\r//g' | tr '%' ' '
+            done
+          fi
+          exit "$status"
 
       - name: Lint
         run: ./gradlew :app:lintDebug --stacktrace --no-daemon
