@@ -38,6 +38,23 @@ Y un fallo que solo aparece en la APK, no en el compilador:
 | `MainActivity.kt` / `RiskAndSecurityScreen.kt` | `@Preview` con import y `PulsoLabTheme` importado |
 | `ApiVaultScreen.kt` | **Bug funcional**: se limpiaban `apiKeyId`/`apiSecret` antes de que la corrutina del ViewModel los persistiera → se guardaban vacíos y la bóveda quedaba "sin configurar". Ahora se capturan en locales primero |
 
+## Segunda ronda: lo que solo se ve en un clon limpio / CI
+
+Sin JDK ni SDK en el entorno de trabajo no se podía ejecutar Gradle, así que se añadió
+`.github/workflows/android-ci.yml`. Al ejecutarlo se destaparon **cuatro fallos más** que
+en local quedaban ocultos (firmas y JDK ya presentes en la máquina):
+
+| # | Síntoma | Causa | Fix |
+|---|---|---|---|
+| 1 | `Plugin [id: org.gradle.toolchains.foojay-resolver-convention, version: 1.0.0] was not found` | El plugin no resuelve fuera del Gradle Plugin Portal | Se elimina de `settings.gradle.kts`; el JDK 17 lo aportan `setup-java` / AI Studio |
+| 2 | `Keystore file .../debug.keystore not found` (`:app:validateSigningDebug`) | `debug.keystore` está en `.gitignore` | `storeFile` con valor nulo ya no rompe; ver #2b |
+| 2b | `SigningConfig "debugConfig" is missing required property "storeFile"` (`:app:packageDebug`) | Asignar `storeFile = null` deja la config inválida | El `buildType` debug usa el signing config **debug nativo** de Gradle si el archivo no existe |
+| 3 | `Unable to strip the following libraries ...` (`:app:packageDebug`) | AGP 9 sin NDK/`llvm-strip` trata el aviso como error | `packaging { jniLibs { keepDebugSymbols += "**/*.so" } }` |
+| 4 | `Unresolved reference 'evaluateAccountRisk'`, `Check for instance is always 'false'`, `Unresolved reference 'capitalRiskPct'`, `Suspend function ... can only be called from a coroutine` | Bugs de la primera pasada de mejoras | Implementado el gate, comparación por `name`, `plan.accountImpactLossPct`, `refreshAiBriefing()` dentro de `viewModelScope.launch` |
+
+Resultado en `main` (`d4009ca`): `assembleDebug` ✅ (APK 24,8 MB), `testDebugUnitTest` ✅
+(21 tests), `lintDebug` ✅.
+
 ## Cómo verificar
 
 ```bash
