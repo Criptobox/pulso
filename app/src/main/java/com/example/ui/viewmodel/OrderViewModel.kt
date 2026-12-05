@@ -287,7 +287,7 @@ class OrderViewModel(
 
         return AggregateRiskEvaluator.evaluate(
             newSymbol = symbol,
-            newRiskPct = plan.capitalRiskPct.coerceAtMost(config.capitalRiskPct),
+            newRiskPct = plan.accountImpactLossPct.coerceAtMost(config.capitalRiskPct),
             openExposures = exposures,
             guardrails = guards,
             consecutiveStopOuts = consecutive,
