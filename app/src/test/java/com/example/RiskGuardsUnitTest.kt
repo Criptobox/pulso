@@ -138,7 +138,8 @@ class RiskGuardsUnitTest {
         assertEquals(10.0, snapshot.expectancyPct, 0.001)
         assertEquals(400.0, snapshot.totalPnlUsd, 0.001)
         assertEquals(2.0, snapshot.profitFactor, 0.001)
-        assertEquals(2, snapshot.consecutiveStopOuts)
+        // La última operación es LOSS y la anterior WIN -> racha de pérdidas = 1.
+        assertEquals(1, snapshot.consecutiveStopOuts)
         assertEquals(-1, snapshot.currentStreak)
         assertTrue(snapshot.maxDrawdownUsd > 0.0)
     }

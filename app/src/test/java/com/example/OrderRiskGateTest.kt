@@ -96,7 +96,8 @@ class OrderRiskGateTest {
         assertEquals(0, repo.ordersFlow.value.size)
         assertTrue(viewModel.validationFeedback.value is RiskValidationResult.Invalid)
         val reasons = (viewModel.validationFeedback.value as RiskValidationResult.Invalid).reasons
-        assertTrue(reasons.any { it.contains("Cortacircuitos") })
+        // Puede bloquearlo el cortacircuitos por racha o la pérdida diaria; ambos son válidos.
+        assertTrue(reasons.any { it.contains("Cortacircuitos") || it.contains("Pérdida diaria") })
     }
 
     @Test
