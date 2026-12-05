@@ -24,6 +24,15 @@ jobs:
           java-version: '17'
 
       # Los runners de GitHub ya traen Android SDK en $ANDROID_HOME / $ANDROID_SDK_ROOT.
+      - name: Debug runner
+        run: |
+          echo "ANDROID_HOME=${ANDROID_HOME:-unset} ANDROID_SDK_ROOT=${ANDROID_SDK_ROOT:-unset}"
+          JAVA_HOME=$(dirname $(dirname $(readlink -f $(command -v java))))
+          echo "java: $(java -version 2>&1 | head -1) at $JAVA_HOME"
+          echo "JAVA_HOME=$JAVA_HOME" >> "$GITHUB_ENV"
+          echo "workspace=$(pwd)"; ls -la | head -20
+          ls "${ANDROID_SDK_ROOT:-$ANDROID_HOME}/platforms" 2>&1 || true
+
       - name: Install required SDK platform
         run: |
           SDK="${ANDROID_SDK_ROOT:-$ANDROID_HOME}"
@@ -60,7 +69,7 @@ jobs:
             grep -E "^e: |error:|What went wrong|Caused by|Unresolved|^\*\*\*" /tmp/build.log | head -60 | while IFS= read -r line; do
               msg="${line//'%'/\%}"
               msg="${msg//$'\r'/}"
-              echo "::error::${msg:0:900}"
+              echo "::error title=Gradle::${msg:0:900}"
             done
           fi
           exit "$status"
