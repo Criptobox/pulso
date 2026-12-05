@@ -145,5 +145,22 @@ object AggregateRiskEvaluator {
         return if (reasons.isEmpty()) RiskGateResult.Allowed else RiskGateResult.Blocked(reasons.distinct())
     }
 
+    /**
+     * Reglas que dependen solo de la orden que se quiere añadir: cortacircuitos por racha y
+     * pérdida diaria. Las que dependen de la cartera usan [evaluate] con las exposiciones.
+     */
+    fun preCheck(
+        consecutiveStopOuts: Int,
+        dailyPnlPct: Double,
+        guardrails: RiskGuardrails
+    ): RiskGateResult = evaluate(
+        newSymbol = "",
+        newRiskPct = 0.0,
+        openExposures = emptyList(),
+        guardrails = guardrails.copy(maxPositionsPerSector = Int.MAX_VALUE, maxAggregateRiskPct = Double.MAX_VALUE),
+        consecutiveStopOuts = consecutiveStopOuts,
+        dailyPnlPct = dailyPnlPct
+    )
+
     private fun formatPct(value: Double) = String.format(Locale.US, "%.1f%%", value)
 }

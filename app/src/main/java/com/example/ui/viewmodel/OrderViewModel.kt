@@ -25,6 +25,7 @@ import com.example.domain.model.RiskGuardrails
 import com.example.domain.model.SectorCatalog
 import com.example.domain.model.TradeDirection
 import com.example.domain.model.TradeJournalEntry
+import com.example.domain.model.TradeOutcome
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -35,6 +36,7 @@ import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import java.util.Calendar
 import java.util.Locale
 import kotlin.math.abs
 
@@ -248,6 +250,57 @@ class OrderViewModel(
                 }
             }
         }
+    }
+
+    /**
+     * Cortacircuitos de cuenta + riesgo agregado + correlación por sector.
+     * Devuelve [RiskGateResult.Blocked] con motivos legibles si la entrada no debe abrirse.
+     */
+    fun evaluateAccountRisk(symbol: String, plan: PositionSizingPlan): RiskGateResult {
+        val config = riskConfig.value
+        val guards = guardrails.value
+        val trades = journal.value
+
+        val todayPnlPct = trades.filter { isToday(it.closedAtMillis) }
+            .sumOf { it.realizedPnlPct }
+        val consecutive = trades.sortedBy { it.closedAtMillis }
+            .takeLastWhile { it.outcome == TradeOutcome.LOSS }
+            .size
+
+        val preCheck = AggregateRiskEvaluator.preCheck(
+            consecutiveStopOuts = consecutive,
+            dailyPnlPct = todayPnlPct,
+            guardrails = guards
+        )
+        if (preCheck is RiskGateResult.Blocked) return preCheck
+
+        val exposures = orders.value
+            .filter { it.statusName == OrderStatus.EXECUTED.name || it.statusName == OrderStatus.SCHEDULED.name }
+            .map { order ->
+                OpenExposure(
+                    symbol = order.symbol,
+                    sector = SectorCatalog.of(order.symbol),
+                    riskPct = order.capitalRiskPct,
+                    notionalUsd = order.shares * order.entryPriceEstimate
+                )
+            }
+
+        return AggregateRiskEvaluator.evaluate(
+            newSymbol = symbol,
+            newRiskPct = plan.capitalRiskPct.coerceAtMost(config.capitalRiskPct),
+            openExposures = exposures,
+            guardrails = guards,
+            consecutiveStopOuts = consecutive,
+            dailyPnlPct = todayPnlPct
+        )
+    }
+
+    private fun isToday(millis: Long): Boolean {
+        val cal = Calendar.getInstance()
+        val now = cal.clone() as Calendar
+        cal.timeInMillis = millis
+        return cal.get(Calendar.YEAR) == now.get(Calendar.YEAR) &&
+            cal.get(Calendar.DAY_OF_YEAR) == now.get(Calendar.DAY_OF_YEAR)
     }
 
     fun executeOrderImmediately(order: ScheduledOrderEntity) {

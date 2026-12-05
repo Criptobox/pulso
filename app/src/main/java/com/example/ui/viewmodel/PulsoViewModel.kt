@@ -294,7 +294,9 @@ class PulsoViewModel(
             _bannerMessage.value = "Actualiza el escáner para generar el briefing del agente."
             return
         }
-        _aiBriefing.value = aiRepository.generateDailyBriefing(snapshots, riskConfig.value)
-        _bannerMessage.value = "Briefing del agente recalculado con las cotizaciones actuales."
+        viewModelScope.launch {
+            _aiBriefing.value = aiRepository.generateDailyBriefing(snapshots, riskConfig.value)
+            _bannerMessage.value = "Briefing del agente recalculado con las cotizaciones actuales."
+        }
     }
 }
