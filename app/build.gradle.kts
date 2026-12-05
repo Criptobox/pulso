@@ -73,6 +73,13 @@ android {
     buildConfig = true
   }
   testOptions { unitTests { isIncludeAndroidResources = true } }
+  packaging {
+    jniLibs {
+      // Sin NDK instalado (CI, clones limpios) AGP 9 falla al intentar "strippear" los .so
+      // de androidx con llvm-strip. Empacar los símbolos tal cual es válido y evita el fallo.
+      keepDebugSymbols += "**/*.so"
+    }
+  }
   dependenciesInfo {
     includeInApk = false
     includeInBundle = true
