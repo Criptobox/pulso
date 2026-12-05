@@ -42,6 +42,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import com.example.domain.model.RiskCalculator
 import com.example.domain.model.RiskConfig
@@ -56,6 +57,7 @@ import com.example.ui.theme.ObsidianBg
 import com.example.ui.theme.ObsidianOutline
 import com.example.ui.theme.ObsidianSurface
 import com.example.ui.theme.ObsidianSurfaceHigh
+import com.example.ui.theme.PulsoLabTheme
 import com.example.ui.theme.SlateText
 import java.util.Locale
 import kotlin.math.roundToInt
@@ -310,10 +312,10 @@ private fun AdvisorySectionCard(
     }
 }
 
-@androidx.compose.ui.tooling.preview.Preview(showBackground = true, backgroundColor = 0xFF070C17)
+@Preview(showBackground = true, backgroundColor = 0xFF070C17)
 @Composable
 fun RiskAndSecurityScreenPreview() {
-    com.example.ui.theme.PulsoLabTheme {
+    PulsoLabTheme {
         RiskAndSecurityScreen(
             riskConfig = RiskConfig(),
             onUpdateRiskConfig = {}

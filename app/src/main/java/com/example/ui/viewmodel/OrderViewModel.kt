@@ -253,6 +253,10 @@ class OrderViewModel(
         }
     }
 
+    /** Re-runs the 2% / 4% SL / 8% TP validation for a plan with the currently active risk config. */
+    fun revalidatePlan(symbol: String, plan: PositionSizingPlan): RiskValidationResult =
+        validateRiskParameters(symbol = symbol, plan = plan)
+
     companion object {
         const val MAX_CAPITAL_RISK_PCT = 2.0
         private const val EPSILON = 1e-6

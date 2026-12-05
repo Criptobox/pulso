@@ -238,4 +238,18 @@ class PulsoViewModel(
         _brokerTestState.value = BrokerConnectionTestState.Idle
         _bannerMessage.value = "Claves eliminadas de la bóveda local."
     }
+
+    fun clearBrokerTestState() {
+        _brokerTestState.value = BrokerConnectionTestState.Idle
+    }
+
+    fun refreshAiBriefing() {
+        val snapshots = (_scannerState.value as? ScannerUiState.Success)?.snapshots.orEmpty()
+        if (snapshots.isEmpty()) {
+            _bannerMessage.value = "Actualiza el escáner para generar el briefing del agente."
+            return
+        }
+        _aiBriefing.value = aiRepository.generateDailyBriefing(snapshots, riskConfig.value)
+        _bannerMessage.value = "Briefing del agente recalculado con las cotizaciones actuales."
+    }
 }

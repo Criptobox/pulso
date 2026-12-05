@@ -10,6 +10,7 @@ plugins {
 
 android {
   namespace = "com.example"
+  // androidx.core 1.18.0 (minCompileSdk 36.1) requires the 36.1 platform, supported by AGP 9.x.
   compileSdk { version = release(36) { minorApiLevel = 1 } }
 
   defaultConfig {
@@ -56,8 +57,13 @@ android {
     }
   }
   compileOptions {
-    sourceCompatibility = JavaVersion.VERSION_11
-    targetCompatibility = JavaVersion.VERSION_11
+    // Compose 1.10 / Material3 1.4 and the current androidx generation ship Java 17 bytecode;
+    // compiling with an older target makes Kotlin fail inlining their inline functions.
+    sourceCompatibility = JavaVersion.VERSION_17
+    targetCompatibility = JavaVersion.VERSION_17
+  }
+  kotlin {
+    jvmToolchain(17)
   }
   buildFeatures {
     compose = true
@@ -107,6 +113,8 @@ dependencies {
   implementation(libs.androidx.room.runtime)
   implementation(libs.androidx.work.runtime.ktx)
   // implementation(libs.coil.compose)
+  // Moshi's KotlinJsonAdapterFactory needs kotlin-reflect at runtime: ship it explicitly.
+  implementation(libs.moshi.kotlin.codegen)
   implementation(libs.converter.moshi)
   // implementation(libs.firebase.ai)
   // Uncomment to use Firestore:

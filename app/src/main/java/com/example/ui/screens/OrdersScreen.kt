@@ -401,7 +401,7 @@ private fun ScheduledOrderBuilderCard(
                             keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Characters),
                             singleLine = true,
                             modifier = Modifier
-                                .menuAnchor(MenuAnchorType.PrimaryEditable, enabled = true)
+                                .menuAnchor(MenuAnchorType.PrimaryEditable)
                                 .fillMaxWidth()
                                 .testTag("builder_symbol_input")
                         )
