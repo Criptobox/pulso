@@ -187,7 +187,7 @@ class OrderRiskGateTest {
         private var nextId = 10L
 
         override val allOrders: Flow<List<ScheduledOrderEntity>> get() = ordersFlow
-        private val ordersFlow = MutableStateFlow<List<ScheduledOrderEntity>>(emptyList())
+        val ordersFlow = MutableStateFlow<List<ScheduledOrderEntity>>(emptyList())
 
         override suspend fun scheduleOrder(
             symbol: String,
