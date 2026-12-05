@@ -1,9 +1,12 @@
 # Ideas de mejora para Pulso Lab
 
+> **Estado (2026-12-05):** las mejoras marcadas con ✅ ya están implementadas
+> (ver `CHANGELOG_MEJORAS.md`). Las demás siguen abiertas.
+
 Ordenadas por impacto / esfuerzo. Muchas ya están apuntadas dentro de la app
 (pantalla *Seguridad*), aquí van priorizadas y aterrizadas al código actual.
 
-## 1. Confiabilidad de ejecución (lo más importante)
+## 1. Confiabilidad de ejecución
 
 **Hoy:** las órdenes programadas dependen de `WorkManager` en el teléfono → el sistema
 puede retrasar horas la ejecución, matarla con Doze/batería, o no ejecutar nada si el
@@ -12,40 +15,40 @@ móvil está apagado a la hora de apertura de NY.
 - **Backend de ejecución**: mover el *scheduler* a un servidor (cron + cola) que
   dispare las órdenes por REST a Alpaca. La app solo crea/edita el plan y hace polling
   del estado. Es la única forma de garantizar "09:30 NY exacto".
-- **Re-arme al reiniciar**: `WorkManager` pierde la orden si el usuario reinstala o si
+✅ - **Re-arme al reiniciar**: `WorkManager` pierde la orden si el usuario reinstala o si
   el proceso muere antes del `enqueue`; añadir un `BootReceiver` + un
   `reconcilePendingOrders()` que re-encole toda orden `SCHEDULED` con
   `scheduledAtMillis > now` al arrancar la app.
 - **Fallback de cotización**: `executeOrderNow` usa el precio de Yahoo; si Yahoo
   devuelve 404/429 opera con `entryPriceEstimate` silenciosamente. Mejor: cancelar y
   marcar `FAILED` con motivo visible, o usar el quote del bróker como fuente primaria.
-- **Idempotencia**: antes de enviar, comprobar en el bróker si ya existe una orden con
+✅ - **Idempotencia**: antes de enviar, comprobar en el bróker si ya existe una orden con
   ese `client_order_id` (hoy `externalOrderId` se guarda *después* de enviar; un
   reintento del `Worker` puede duplicar la posición). Enviar un `client_order_id`
   determinista (`pulso-<orderId>`).
-- **Estados terminales**: `EXECUTING` puede quedarse colgado si el proceso muere →
+✅ - **Estados terminales**: `EXECUTING` puede quedarse colgado si el proceso muere →
   añadir un `reapStuckOrders()` (si `EXECUTING` > 5 min, pasa a `FAILED`).
-- **Zona horaria**: `computeScheduledMillis` guarda epoch, pero la UI muestra hora local
+✅ - **Zona horaria**: `computeScheduledMillis` guarda epoch, pero la UI muestra hora local
   del dispositivo y las presets dicen "Apertura NY". Mostrar siempre **ET + hora local**
   y bloquear el envío fuera de RTH (o marcar explícitamente `extended_hours=true`).
 
 ## 2. Riesgo (el corazón del producto)
 
-- **Cortacircuitos real**: implementar el drawdown diario que ya se documenta en la UI:
+✅ - **Cortacircuitos real**: implementar el drawdown diario que ya se documenta en la UI:
   bloquear nuevas órdenes si `-X%` en el día o tras `N` SL consecutivos (con tabla de
   equity diaria en Room).
-- **Break-even automático**: cuando el precio llega a `+SL%`, mover el SL a la entrada
+✅ - **Break-even automático**: cuando el precio llega a `+SL%`, mover el SL a la entrada
   mediante `PATCH /v2/orders/{id}` del stop. Es la mejora con mejor relación
   beneficio/complejidad después del backend.
-- **Riesgo agregado**: `OrderViewModel` ya calcula `totalScheduledRiskPct`; usarlo para
+✅ - **Riesgo agregado**: `OrderViewModel` ya calcula `totalScheduledRiskPct`; usarlo para
   **rechazar** si la suma de riesgos abiertos > 6% (hoy solo se muestra).
-- **Correlación/sector**: etiquetar cada ticker con sector y limitar `N` posiciones por
+✅ - **Correlación/sector**: etiquetar cada ticker con sector y limitar `N` posiciones por
   sector (NVDA+AMD+QQQ = un solo riesgo en la práctica).
 - **Tamaño por ATR**: si `atrPct * 1.25 > stopLossPct`, reducir acciones para que el SL
   siga siendo ~1 ATR, en lugar de solo advertir (`slAtrSafe`).
 - **Gap risk / earnings**: integrar un calendario de earnings (o un flag manual) y
   bloquear posiciones overnight antes de resultados.
-- **Comisiones y slippage**: modelar `slippage_bps` + comisión en el *paper* para que la
+✅ - **Comisiones y slippage**: modelar `slippage_bps` + comisión en el *paper* para que la
   esperanza mostrada sea realista (hoy asume fill perfecto al último cierre).
 
 ## 3. Datos de mercado
@@ -54,7 +57,7 @@ móvil está apagado a la hora de apertura de NY.
   arranque con medias parciales; conviene contrastarlo con valores de referencia
   (TA-Lib) en tests dorados, porque un EMA mal sembrado desplaza todos los scores.
   Además, `MacdResult` con `closes.size < 26` devuelve ceros → el score queda sesgado.
-- **Reintentos + caché**: `scanUniverse` lanza 10 requests en paralelo sin backoff; con
+✅ - **Reintentos + caché**: `scanUniverse` lanza 10 requests en paralelo sin backoff; con
   rate-limit de Yahoo fallan varias en silencio (`mapNotNull`). Añadir `retry` con
   jitter y un caché en Room de 15 min para offline.
 - **Intradía**: hoy solo velas `1d`. Añadir `interval=5m` para el ticket y el
@@ -88,12 +91,12 @@ móvil está apagado a la hora de apertura de NY.
 
 ## 6. Producto / UX
 
-- **Modo offline**: Room ya está; falta cachear snapshots y mostrar "última
+✅ - **Modo offline**: Room ya está; falta cachear snapshots y mostrar "última
   actualización hace X" con banner ámbar.
-- **Notificaciones**: aviso local cuando una orden se ejecuta/falla (hoy solo snackbar
+✅ - **Notificaciones**: aviso local cuando una orden se ejecuta/falla (hoy solo snackbar
   si la app está abierta). `WorkManager` + `NotificationChannel`.
 - **Widget / tile**: "próxima orden en 12 min" y P&L del día.
-- **Historial de equity**: gráfico de curva de capital con los fills paper (Room ya
+✅ - **Historial de equity**: gráfico de curva de capital con los fills paper (Room ya
   guarda `executedPrice`), y métricas: win rate real, expectancy, max drawdown.
 - **Accesibilidad**: los colores alcista/bajista ya se acompañan de flechas ✔; faltan
   `contentDescription` en el gráfico de velas (describir SL/TP/entrada) y soporte de
@@ -105,7 +108,7 @@ móvil está apagado a la hora de apertura de NY.
 
 ## 7. Ingeniería / CI
 
-- **GitHub Actions**: no hay workflow. Añadir uno con `./gradlew :app:assembleDebug
+✅ - **GitHub Actions**: no hay workflow. Añadir uno con `./gradlew :app:assembleDebug
   testDebugUnitTest lintDebug` en cada PR (así este fallo se habría visto al instante).
 - **`gradle/wrapper/gradle-wrapper.jar`** está en el repo (correcto), pero conviene
   `gradle wrapper --gradle-version 9.3.1 --validate-distribution` para re-sellar el

@@ -6,12 +6,16 @@ import androidx.lifecycle.viewModelScope
 import com.example.data.ai.AiRepository
 import com.example.data.ai.PlaceholderAiRepository
 import com.example.data.local.OrderRepository
+import com.example.data.local.PositionLifecycleManager
 import com.example.data.local.RiskSettingsStore
+import com.example.data.local.RiskUiSettings
 import com.example.data.remote.MarketDataRepository
 import com.example.data.remote.PaperBrokerClient
 import com.example.data.security.SecureKeyVault
 import com.example.data.security.VaultSummary
 import com.example.domain.model.AiDailyBriefing
+import com.example.domain.model.MarketClock
+import com.example.domain.model.MarketSessionInfo
 import com.example.domain.model.RiskConfig
 import com.example.domain.model.TechnicalSnapshot
 import com.example.domain.model.TradeDirection
@@ -22,11 +26,16 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 sealed interface ScannerUiState {
     data object Loading : ScannerUiState
-    data class Success(val snapshots: List<TechnicalSnapshot>) : ScannerUiState
+    data class Success(
+        val snapshots: List<TechnicalSnapshot>,
+        val fromCache: Boolean = false,
+        val cacheAgeMillis: Long = 0L
+    ) : ScannerUiState
     data class Error(val message: String) : ScannerUiState
 }
 
@@ -48,7 +57,8 @@ class PulsoViewModel(
     application: Application
 ) : AndroidViewModel(application) {
 
-    private val marketRepository = MarketDataRepository()
+    private val marketRepository = MarketDataRepository(application)
+    private val lifecycle = PositionLifecycleManager(application)
     private val aiRepository: AiRepository = PlaceholderAiRepository()
     private val orderRepository = OrderRepository(application)
     private val riskStore = RiskSettingsStore(application)
@@ -79,12 +89,40 @@ class PulsoViewModel(
     val riskConfig: StateFlow<RiskConfig> = riskStore.riskConfigFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), RiskConfig())
 
+    val riskSettings: StateFlow<RiskUiSettings> = riskStore.settingsFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), RiskUiSettings())
+
+    /** Estado de la sesión de NY, refrescado periódicamente para el contador de la UI. */
+    private val _marketSession = MutableStateFlow(MarketClock.sessionInfo())
+    val marketSession: StateFlow<MarketSessionInfo> = _marketSession.asStateFlow()
+
     val vaultSummary: StateFlow<VaultSummary> = secureVault.summary
 
     init {
         viewModelScope.launch {
             orderRepository.ensureDefaultWatchlist()
+            // Recupera órdenes que quedaron colgadas o sin encolar tras un cierre del proceso.
+            runCatching { lifecycle.rearmPendingOrders() }
+            runCatching { lifecycle.reapStuckOrders() }
+            lifecycle.ensureMonitorScheduled()
             refreshMarketScanner()
+        }
+        viewModelScope.launch {
+            while (true) {
+                _marketSession.value = MarketClock.sessionInfo()
+                kotlinx.coroutines.delay(60_000L)
+            }
+        }
+    }
+
+    fun saveRiskSettings(settings: RiskUiSettings) {
+        viewModelScope.launch {
+            riskStore.saveGuardrails(settings.guardrails)
+            riskStore.saveAutomationSettings(settings.notifyOnExecution, settings.blockOutsideMarketHours)
+            _bannerMessage.value = "Reglas de riesgo actualizadas: cortacircuitos " +
+                "${settings.guardrails.circuitBreakerPct}% · riesgo agregado " +
+                "${settings.guardrails.maxAggregateRiskPct}% · " +
+                "${settings.guardrails.maxPositionsPerSector} por sector."
         }
     }
 
@@ -109,7 +147,14 @@ class PulsoViewModel(
                 val result = marketRepository.scanUniverse(universe)
                 result.fold(
                     onSuccess = { list ->
-                        _scannerState.value = ScannerUiState.Success(list)
+                        val cachedAt = marketRepository.cachedAtMillis()
+                        val fromCache = marketRepository.isCacheStale()
+                        val age = if (cachedAt != null) System.currentTimeMillis() - cachedAt else 0L
+                        _scannerState.value = ScannerUiState.Success(
+                            snapshots = list,
+                            fromCache = fromCache,
+                            cacheAgeMillis = age.coerceAtLeast(0L)
+                        )
                         _aiBriefing.value = aiRepository.generateDailyBriefing(list, riskConfig.value)
                     },
                     onFailure = { error ->

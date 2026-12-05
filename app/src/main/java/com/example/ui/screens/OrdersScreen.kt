@@ -26,6 +26,7 @@ import androidx.compose.material.icons.filled.Cancel
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material.icons.filled.ExitToApp
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Schedule
@@ -70,6 +71,7 @@ import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import com.example.data.local.ScheduledOrderEntity
 import com.example.data.security.VaultSummary
+import com.example.domain.model.MarketClock
 import com.example.domain.model.OrderStatus
 import com.example.domain.model.OrderType
 import com.example.domain.model.PositionSizingPlan
@@ -96,15 +98,14 @@ import com.example.ui.theme.ObsidianSurface
 import com.example.ui.theme.ObsidianSurfaceHigh
 import com.example.ui.theme.PulsoLabTheme
 import com.example.ui.theme.SlateText
-import java.text.SimpleDateFormat
 import java.util.Calendar
-import java.util.Date
 import java.util.Locale
 
 private enum class OrderListFilter(val labelEs: String) {
     ALL("Todas"),
     SCHEDULED("Programadas"),
-    EXECUTED("Ejecutadas")
+    OPEN("Abiertas"),
+    EXECUTED("Cerradas")
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -125,12 +126,15 @@ fun OrdersScreen(
     onExecuteNow: (ScheduledOrderEntity) -> Unit,
     onCancelOrder: (ScheduledOrderEntity) -> Unit,
     onDeleteOrder: (Long) -> Unit,
+    onClosePosition: (ScheduledOrderEntity) -> Unit = {},
+    onRefreshPositions: () -> Unit = {},
     validationFeedback: RiskValidationResult? = null,
     onClearValidation: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val scheduledCount = orders.count { it.statusName == OrderStatus.SCHEDULED.name }
-    val executedCount = orders.count { it.statusName == OrderStatus.EXECUTED.name }
+    val openCount = orders.count { it.statusName == OrderStatus.EXECUTED.name }
+    val closedCount = orders.count { it.statusName == OrderStatus.CLOSED.name }
     var listFilter by remember { mutableStateOf(OrderListFilter.ALL) }
     var showBuilder by remember { mutableStateOf(true) }
 
@@ -138,7 +142,10 @@ fun OrdersScreen(
         when (listFilter) {
             OrderListFilter.ALL -> orders
             OrderListFilter.SCHEDULED -> orders.filter { it.statusName == OrderStatus.SCHEDULED.name }
-            OrderListFilter.EXECUTED -> orders.filter { it.statusName == OrderStatus.EXECUTED.name }
+            OrderListFilter.OPEN -> orders.filter { it.statusName == OrderStatus.EXECUTED.name }
+            OrderListFilter.EXECUTED -> orders.filter {
+                it.statusName == OrderStatus.CLOSED.name || it.statusName == OrderStatus.FAILED.name
+            }
         }
     }
 
@@ -174,7 +181,8 @@ fun OrdersScreen(
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 OrderKpiCard("Programadas", scheduledCount.toString(), AccentCyan, Modifier.weight(1f))
-                OrderKpiCard("Ejecutadas", executedCount.toString(), BullEmerald, Modifier.weight(1f))
+                OrderKpiCard("Abiertas", openCount.toString(), AccentAmber, Modifier.weight(1f))
+                OrderKpiCard("Cerradas", closedCount.toString(), BullEmerald, Modifier.weight(1f))
                 OrderKpiCard(
                     "Regla",
                     "${riskConfig.capitalRiskPct.toInt()}% / ${riskConfig.stopLossPct.toInt()}% / ${riskConfig.takeProfitPct.toInt()}%",
@@ -197,6 +205,23 @@ fun OrdersScreen(
                 onLookupPrice = onLookupPrice,
                 onScheduleOrder = onScheduleOrder
             )
+        }
+
+        // Acciones rápidas de posición
+        item {
+            OutlinedButton(
+                onClick = onRefreshPositions,
+                border = BorderStroke(1.dp, AccentAmber),
+                colors = ButtonDefaults.outlinedButtonColors(contentColor = AccentAmber),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(46.dp)
+                    .testTag("refresh_positions_button")
+            ) {
+                Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("Revisar SL/TP de posiciones abiertas")
+            }
         }
 
         // Filter bar for order history
@@ -267,6 +292,7 @@ fun OrdersScreen(
                     order = order,
                     onExecuteNow = { onExecuteNow(order) },
                     onCancel = { onCancelOrder(order) },
+                    onCloseNow = { onClosePosition(order) },
                     onDelete = { onDeleteOrder(order.id) }
                 )
             }
@@ -578,9 +604,8 @@ private fun ScheduledOrderBuilderCard(
                         }
                     }
 
-                    val timeFmt = remember { SimpleDateFormat("dd MMM · HH:mm", Locale.getDefault()) }
                     Text(
-                        text = "Ejecución programada: ${timeFmt.format(Date(scheduledMillis))}",
+                        text = "Ejecución: ${MarketClock.describeDualZone(scheduledMillis)}",
                         style = MonoLabelSmall,
                         color = AccentCyan
                     )
@@ -779,6 +804,7 @@ private fun OrderItemCard(
     order: ScheduledOrderEntity,
     onExecuteNow: () -> Unit,
     onCancel: () -> Unit,
+    onCloseNow: () -> Unit,
     onDelete: () -> Unit
 ) {
     val direction = runCatching { TradeDirection.valueOf(order.directionName) }
@@ -791,12 +817,11 @@ private fun OrderItemCard(
     val statusColor = when (status) {
         OrderStatus.SCHEDULED -> AccentCyan
         OrderStatus.EXECUTING -> AccentAmber
-        OrderStatus.EXECUTED -> BullEmerald
+        OrderStatus.EXECUTED -> AccentAmber
+        OrderStatus.CLOSED -> BullEmerald
         OrderStatus.FAILED -> BearCrimson
         OrderStatus.CANCELLED -> SlateText
     }
-
-    val fmt = remember { SimpleDateFormat("dd MMM · HH:mm", Locale.getDefault()) }
 
     Card(
         colors = CardDefaults.cardColors(containerColor = ObsidianSurface),
@@ -847,7 +872,7 @@ private fun OrderItemCard(
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Text(
-                    "Horario: ${fmt.format(Date(order.scheduledAtMillis))}",
+                    "${MarketClock.describeDualZone(order.scheduledAtMillis)}",
                     style = MonoLabelSmall,
                     color = SlateText
                 )
@@ -876,7 +901,11 @@ private fun OrderItemCard(
                 ) {
                     val refPrice = order.executedPrice ?: order.entryPriceEstimate
                     Text(
-                        "Entrada: $${String.format(Locale.US, "%.2f", refPrice)}",
+                        if (status == OrderStatus.CLOSED) {
+                            "Salida: $${String.format(Locale.US, "%.2f", refPrice)}"
+                        } else {
+                            "Entrada: $${String.format(Locale.US, "%.2f", refPrice)}"
+                        },
                         style = MonoLabelSmall,
                         color = IceText
                     )
@@ -902,7 +931,21 @@ private fun OrderItemCard(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                if (status == OrderStatus.SCHEDULED || status == OrderStatus.FAILED) {
+                if (status == OrderStatus.EXECUTED) {
+                    OutlinedButton(
+                        onClick = onCloseNow,
+                        border = BorderStroke(1.dp, BullEmerald),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = BullEmerald),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp)
+                            .testTag("close_position_${order.id}")
+                    ) {
+                        Icon(Icons.Default.ExitToApp, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Cerrar")
+                    }
+                } else if (status == OrderStatus.SCHEDULED || status == OrderStatus.FAILED) {
                     Button(
                         onClick = onExecuteNow,
                         colors = ButtonDefaults.buttonColors(containerColor = BullEmerald, contentColor = ObsidianBg),
@@ -975,7 +1018,9 @@ fun OrdersScreenPreview() {
             onLookupPrice = { _, cb -> cb(135.0) },
             onExecuteNow = {},
             onCancelOrder = {},
-            onDeleteOrder = {}
+            onDeleteOrder = {},
+            onClosePosition = {},
+            onRefreshPositions = {}
         )
     }
 }

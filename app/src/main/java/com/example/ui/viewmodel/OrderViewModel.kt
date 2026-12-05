@@ -9,18 +9,28 @@ import com.example.data.local.RiskConfigDataSource
 import com.example.data.local.RiskSettingsStore
 import com.example.data.local.ScheduledOrderDataSource
 import com.example.data.local.ScheduledOrderEntity
+import com.example.data.local.TradeJournalRepository
 import com.example.data.remote.MarketDataRepository
+import com.example.domain.model.AggregateRiskEvaluator
+import com.example.domain.model.MarketSector
+import com.example.domain.model.OpenExposure
 import com.example.domain.model.OrderStatus
 import com.example.domain.model.OrderType
+import com.example.domain.model.PerformanceSnapshot
 import com.example.domain.model.PositionSizingPlan
 import com.example.domain.model.RiskCalculator
 import com.example.domain.model.RiskConfig
+import com.example.domain.model.RiskGateResult
+import com.example.domain.model.RiskGuardrails
+import com.example.domain.model.SectorCatalog
 import com.example.domain.model.TradeDirection
+import com.example.domain.model.TradeJournalEntry
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
@@ -46,14 +56,31 @@ sealed interface RiskValidationResult {
 class OrderViewModel(
     private val orderRepository: ScheduledOrderDataSource,
     riskConfigDataSource: RiskConfigDataSource,
-    private val quoteLookup: suspend (String) -> Result<Double> = { Result.failure(IllegalStateException("Sin fuente de cotización")) }
+    private val quoteLookup: suspend (String) -> Result<Double> = { Result.failure(IllegalStateException("Sin fuente de cotización")) },
+    private val guardrailsFlow: Flow<RiskGuardrails> = flowOf(RiskGuardrails()),
+    journalEntries: Flow<List<TradeJournalEntry>> = flowOf(emptyList()),
+    /** Permite congelar el reloj en tests y desactivar el chequeo de horario. */
+    private val clock: () -> Long = { System.currentTimeMillis() }
 ) : ViewModel() {
 
+    // Eagerly: el cortacircuitos lee .value aunque la UI no esté suscrita en ese instante.
     val riskConfig: StateFlow<RiskConfig> = riskConfigDataSource.riskConfigFlow
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), RiskConfig())
+        .stateIn(viewModelScope, SharingStarted.Eagerly, RiskConfig())
+
+    val guardrails: StateFlow<RiskGuardrails> = guardrailsFlow
+        .stateIn(viewModelScope, SharingStarted.Eagerly, RiskGuardrails())
+
+    /** Journal de operaciones cerradas (métricas reales, no teóricas). */
+    val journal: StateFlow<List<TradeJournalEntry>> = journalEntries
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
+    /** Desempeño real de la cuenta calculado sobre el journal. */
+    val performance: StateFlow<PerformanceSnapshot> = combine(journal, riskConfig) { trades, config ->
+        com.example.domain.model.PerformanceAnalytics.summarize(trades, config.accountCapital)
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, PerformanceSnapshot())
 
     val orders: StateFlow<List<ScheduledOrderEntity>> = orderRepository.allOrders
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
     val orderUiState: StateFlow<OrderUiState> = orderRepository.allOrders
         .map { list ->
@@ -183,13 +210,24 @@ class OrderViewModel(
         )
         _validationFeedback.value = validation
 
+        val accountGate = if (validation is RiskValidationResult.Valid) {
+            evaluateAccountRisk(symbol, validation.plan)
+        } else {
+            RiskGateResult.Allowed
+        }
+
         when (validation) {
             is RiskValidationResult.Invalid -> {
                 _bannerMessage.value = validation.reasons.firstOrNull()
                     ?: "Parámetros de riesgo inválidos. No se guardó la orden."
                 onComplete(false)
             }
-            is RiskValidationResult.Valid -> {
+            is RiskValidationResult.Valid -> if (accountGate is RiskGateResult.Blocked) {
+                _validationFeedback.value = RiskValidationResult.Invalid(accountGate.reasons)
+                _bannerMessage.value = accountGate.reasons.firstOrNull()
+                    ?: "La operación fue bloqueada por las reglas de riesgo de la cuenta."
+                onComplete(false)
+            } else {
                 val cleanSymbol = symbol.trim().uppercase()
                 viewModelScope.launch {
                     orderRepository.scheduleOrder(
@@ -226,6 +264,28 @@ class OrderViewModel(
         viewModelScope.launch {
             orderRepository.cancelOrder(order)
             _bannerMessage.value = "Orden ${order.symbol} cancelada."
+        }
+    }
+
+    /** Revisa SL/TP y break-even de las posiciones abiertas y avisa por snackbar. */
+    fun refreshOpenPositions() {
+        val repo = orderRepository as? OrderRepository ?: return
+        viewModelScope.launch {
+            val events = repo.refreshOpenPositions()
+            _bannerMessage.value = when {
+                events.isEmpty() -> "Posiciones abiertas revisadas: sin cambios de precio relevantes."
+                else -> events.joinToString(" · ")
+            }
+        }
+    }
+
+    fun closePosition(order: ScheduledOrderEntity) {
+        val repo = orderRepository as? OrderRepository ?: return
+        viewModelScope.launch {
+            repo.closePosition(order).fold(
+                onSuccess = { _bannerMessage.value = it },
+                onFailure = { _bannerMessage.value = "No se pudo cerrar ${order.symbol}: ${it.localizedMessage}" }
+            )
         }
     }
 
@@ -273,10 +333,12 @@ class OrderViewModel(
                         val appCtx = context.applicationContext
                         val orderRepo = OrderRepository(appCtx)
                         val riskStore = RiskSettingsStore(appCtx)
-                        val marketRepo = MarketDataRepository()
+                        val marketRepo = MarketDataRepository(appCtx)
                         return OrderViewModel(
                             orderRepository = orderRepo,
                             riskConfigDataSource = riskStore,
+                            guardrailsFlow = riskStore.guardrailsFlow,
+                            journalEntries = TradeJournalRepository(appCtx).entries,
                             quoteLookup = { sym ->
                                 marketRepo.fetchSymbolSnapshot(sym, sym).map { it.currentPrice }
                             }

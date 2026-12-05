@@ -3,6 +3,7 @@ package com.example.data.local
 import android.content.Context
 import androidx.work.Constraints
 import androidx.work.Data
+import androidx.work.ExistingWorkPolicy
 import androidx.work.NetworkType
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkManager
@@ -105,6 +106,8 @@ class OrderRepository(context: Context) : ScheduledOrderDataSource {
 
         val request = OneTimeWorkRequestBuilder<ScheduledOrderWorker>()
             .setInitialDelay(delayMillis, TimeUnit.MILLISECONDS)
+            // Reemplaza cualquier reintento previo de la MISMA orden (evita duplicados).
+            .addTag(orderTag(newId))
             .setConstraints(
                 Constraints.Builder()
                     .setRequiredNetworkType(NetworkType.CONNECTED)
@@ -113,10 +116,27 @@ class OrderRepository(context: Context) : ScheduledOrderDataSource {
             .setInputData(input)
             .build()
 
-        workManager?.enqueue(request)
+        workManager?.enqueueUniqueWork(
+            orderTag(newId),
+            ExistingWorkPolicy.REPLACE,
+            request
+        )
+        // El monitor de posiciones se asegura con cada nueva orden programada.
+        PositionLifecycleManager(appContext).ensureMonitorScheduled()
         orderDao.updateWorkRequestId(newId, request.id.toString())
         return newId
     }
+
+    private fun orderTag(orderId: Long) = "pulso_order_$orderId"
+
+    /** Cierra una posición abierta al precio actual (paper). */
+    suspend fun closePosition(order: ScheduledOrderEntity): Result<String> = runCatching {
+        PositionLifecycleManager(appContext).closeNow(order)
+    }
+
+    /** Revisa las posiciones abiertas ahora mismo (SL/TP/break-even). */
+    suspend fun refreshOpenPositions(): List<String> =
+        PositionLifecycleManager(appContext).monitorOpenPositions()
 
     override suspend fun executeImmediately(order: ScheduledOrderEntity): Result<Unit> {
         if (order.workRequestId.isNotBlank()) {

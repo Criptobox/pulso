@@ -42,6 +42,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.data.security.VaultSummary
+import com.example.domain.model.MarketClock
 import com.example.domain.model.OrderType
 import com.example.domain.model.RiskCalculator
 import com.example.domain.model.RiskConfig
@@ -66,9 +67,7 @@ import com.example.ui.theme.ObsidianOutline
 import com.example.ui.theme.ObsidianSurface
 import com.example.ui.theme.ObsidianSurfaceHigh
 import com.example.ui.theme.SlateText
-import java.text.SimpleDateFormat
 import java.util.Calendar
-import java.util.Date
 import java.util.Locale
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -283,11 +282,8 @@ fun OrderTicketBottomSheet(
                     )
                 }
 
-                val formatter = remember {
-                    SimpleDateFormat("dd MMM · HH:mm", Locale.getDefault())
-                }
                 Text(
-                    text = "Ejecución programada: ${formatter.format(Date(scheduledMillis))}",
+                    text = "Ejecución: ${MarketClock.describeDualZone(scheduledMillis)}",
                     style = MonoPriceMedium,
                     color = AccentCyan
                 )
