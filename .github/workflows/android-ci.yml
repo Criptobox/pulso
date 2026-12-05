@@ -59,17 +59,27 @@ jobs:
           key: gradle-${{ runner.os }}-${{ hashFiles('**/*.gradle.kts', 'gradle/libs.versions.toml', 'gradle/wrapper/gradle-wrapper.properties') }}
           restore-keys: gradle-${{ runner.os }}-
 
-      # Si falla, publica los errores del compilador como annotations (visibles por API y en la UI).
+      # Si falla, vuelca el log al job summary (legible por API) y a annotations.
       - name: Assemble debug APK
         run: |
-          set -o pipefail
-          ./gradlew :app:assembleDebug --stacktrace --no-daemon 2>&1 | tee /tmp/build.log
-          status=${PIPESTATUS[0]}
+          set +e
+          ./gradlew :app:assembleDebug --stacktrace --no-daemon > /tmp/build.log 2>&1
+          status=$?
+          tail -c 20000 /tmp/build.log
           if [ "$status" -ne 0 ]; then
-            grep -E "^e: |error:|What went wrong|Caused by|Unresolved|^\*\*\*" /tmp/build.log | head -60 | while IFS= read -r line; do
-              msg="${line//'%'/\%}"
-              msg="${msg//$'\r'/}"
-              echo "::error title=Gradle::${msg:0:900}"
+            {
+              echo "### build.log (tail)"
+              echo '```'
+              grep -nE "e: |error:|ERROR:|What went wrong|Caused by|Unresolved|Execution failed|FAILURE" /tmp/build.log | head -80
+              echo '```'
+              echo "### last 120 lines"
+              echo '```'
+              tail -120 /tmp/build.log
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+            grep -m 8 -E "e: |error:|ERROR:|What went wrong|Execution failed" /tmp/build.log | while IFS= read -r l; do
+              l="${l//'%'/\%}"; l="${l//$'\r'/}"
+              echo "::error title=Gradle::${l:0:900}"
             done
           fi
           exit "$status"
