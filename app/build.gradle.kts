@@ -34,7 +34,10 @@ android {
       keyPassword = System.getenv("KEY_PASSWORD")
     }
     create("debugConfig") {
-      storeFile = file("${rootDir}/debug.keystore")
+      // El keystore no se versiona (.gitignore), así que un clon limpio o CI no lo tiene.
+      // En ese caso se usa el keystore de debug por defecto del SDK (~/.android/debug.keystore),
+      // que Android Studio/Gradle crean automáticamente. No cambia el comportamiento local.
+      storeFile = file("${rootDir}/debug.keystore").takeIf { it.exists() }
       storePassword = "android"
       keyAlias = "androiddebugkey"
       keyPassword = "android"
