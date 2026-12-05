@@ -50,8 +50,20 @@ jobs:
           key: gradle-${{ runner.os }}-${{ hashFiles('**/*.gradle.kts', 'gradle/libs.versions.toml', 'gradle/wrapper/gradle-wrapper.properties') }}
           restore-keys: gradle-${{ runner.os }}-
 
+      # Si falla, publica los errores del compilador como annotations (visibles por API y en la UI).
       - name: Assemble debug APK
-        run: ./gradlew :app:assembleDebug --stacktrace --no-daemon
+        run: |
+          set -o pipefail
+          ./gradlew :app:assembleDebug --stacktrace --no-daemon 2>&1 | tee /tmp/build.log
+          status=${PIPESTATUS[0]}
+          if [ "$status" -ne 0 ]; then
+            grep -E "^e: |error:|What went wrong|Caused by|Unresolved|^\*\*\*" /tmp/build.log | head -60 | while IFS= read -r line; do
+              msg="${line//'%'/\%}"
+              msg="${msg//$'\r'/}"
+              echo "::error::${msg:0:900}"
+            done
+          fi
+          exit "$status"
 
       - name: Unit tests
         run: ./gradlew :app:testDebugUnitTest --stacktrace --no-daemon
